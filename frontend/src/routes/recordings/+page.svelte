@@ -1,4 +1,6 @@
 <script lang="ts">
+	import RecordingSelection from '$lib/components/RecordingSelection.svelte';
+	import RecordingCheckbox from '$lib/components/RecordingCheckbox.svelte';
 	import { onMount } from 'svelte';
 	import {
 		detections,
@@ -22,6 +24,8 @@
 	let querySpecies = '';
 	let querySci = '';
 	let queryCom = '';
+	let selected = new Set<string>();
+	let busy = false;
 	let deletingFiles = new Set<string>();
 	let shiftingFiles = new Set<string>();
 	let deletingShiftedFiles = new Set<string>();
@@ -67,6 +71,7 @@
 	}
 
 	async function loadSpecies(preserveSelection = false) {
+		selected = new Set();
 		loading = true;
 		try {
 			const result = selectedDate ? await media.speciesForDate(selectedDate) : await media.species();
@@ -82,6 +87,7 @@
 	}
 
 	async function loadFiles() {
+		selected = new Set();
 		if (!selectedSpecies) return;
 
 		if (!selectedDate) {
@@ -160,6 +166,14 @@
 		window.location.href = '/files';
 	}
 
+	function onDeleted(removed: Set<string>) {
+		selected = new Set([...selected].filter(name => !removed.has(name)));
+		files = files.filter((f) => !removed.has(f.name));
+		speciesForDate = speciesForDate
+			.map((sp) => (sp.name === selectedSpecies ? { ...sp, count: Math.max(0, sp.count - removed.size) } : sp))
+			.filter((sp) => sp.count > 0);
+	}
+
 	async function deleteFile(fileName: string) {
 		if (!(await requireAuth())) return;
 		if (!confirm(`Delete recording file ${fileName}?`)) return;
@@ -167,10 +181,7 @@
 		deletingFiles = new Set(deletingFiles).add(fileName);
 		try {
 			await detections.delete(fileName, auth.getCredentials());
-			files = files.filter((f) => f.name !== fileName);
-			speciesForDate = speciesForDate
-				.map((sp) => (sp.name === selectedSpecies ? { ...sp, count: Math.max(0, sp.count - 1) } : sp))
-				.filter((sp) => sp.count > 0);
+			onDeleted(new Set([fileName]));
 			toasts.show('Recording deleted', 'success');
 		} catch (e: any) {
 			if (e?.status === 401) {
@@ -315,7 +326,7 @@
 	</div>
 
 	<!-- Filters -->
-	<div class="filter-card">
+	<div class="filter-card" inert={busy || loading}>
 		<div class="grid md:grid-cols-2 gap-4">
 			<!-- Date selector -->
 			<DatePicker
@@ -349,7 +360,7 @@
 
 	<!-- Species summary for selected date -->
 	{#if !selectedSpecies}
-		<div class="mb-6">
+		<div class="mb-6" inert={loading}>
 			<div class="section-header">
 				<div>
 					<h2 class="section-title">
@@ -416,7 +427,7 @@
 	<!-- Files list -->
 	{#if selectedSpecies}
 		<div>
-			<div class="mb-4 flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+			<div inert={busy} class="mb-4 flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
 				<div>
 					<h2 class="section-title">
 						{selectedSpeciesLabel} - {selectedDate}
@@ -448,8 +459,10 @@
 					<p class="text-gray-600 dark:text-gray-400">No files found</p>
 				</div>
 			{:else}
-				<div class="space-y-4">
-					{#each files as file}
+				<RecordingSelection bind:selected bind:busy total={files.length} {requireAuth} {onDeleted}
+					getAll={async () => files.map(file => file.name)} disabled={deletingFiles.size > 0} />
+				<div class="space-y-4" inert={busy}>
+					{#each files as file (file.name)}
 						{@const audioUrl = media.audioUrl(selectedDate, selectedSpecies, file.name)}
 						{@const spectrogramUrl = media.spectrogramUrl(selectedDate, selectedSpecies, file.name)}
 						{@const shiftedUrl = media.shiftedAudioUrl(selectedDate, selectedSpecies, file.name)}
@@ -467,6 +480,7 @@
 						}}
 						{@const spectrogramExpanded = expandedSpectrogramFiles.has(file.name)}
 						<div class="card p-3 sm:p-4">
+							<RecordingCheckbox bind:selected name={file.name} />
 							<div class="flex flex-col gap-3 sm:flex-row sm:items-start sm:gap-4">
 								<!-- Spectrogram thumbnail -->
 								{#if file.has_spectrogram && !spectrogramExpanded}

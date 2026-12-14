@@ -1,4 +1,7 @@
 <script lang="ts">
+	import { collectRecordingNames } from '$lib/recordingSelection';
+	import RecordingSelection from '$lib/components/RecordingSelection.svelte';
+	import RecordingCheckbox from '$lib/components/RecordingCheckbox.svelte';
 	import { onDestroy, onMount, tick } from 'svelte';
 	import {
 		detections,
@@ -27,6 +30,8 @@
 	let offset = 0;
 	let total = 0;
 	let hasMore = false;
+	let selected = new Set<string>();
+	let busy = false;
 	let deletingFiles = new Set<string>();
 	let shiftingFiles = new Set<string>();
 	let showLoginModal = false;
@@ -68,22 +73,40 @@
 		return `/recordings?${params.toString()}`;
 	}
 
+	function reviewFilters() {
+		const params: { date?: string; species?: string; search?: string; new_on_date?: boolean } = {};
+		if (selectedDate) params.date = selectedDate;
+		if (selectedSpecies) params.species = selectedSpecies;
+		if (searchTerm.trim()) params.search = searchTerm.trim();
+		if (newOnDateOnly && selectedDate) params.new_on_date = true;
+
+		return params;
+	}
+
+	function getAll() {
+		return collectRecordingNames(allDetections, total, reviewFilters());
+	}
+
+	function onDeleted(removed: Set<string>) {
+		selected = new Set([...selected].filter(name => !removed.has(name)));
+		allDetections = allDetections.filter(item => !removed.has(item.File_Name));
+		total = Math.max(0, total - removed.size);
+		hasMore = allDetections.length < total;
+		if (!allDetections.length && hasMore) loadMore();
+	}
+
 	async function loadDetections(reset = false) {
 		const requestId = ++detectionsRequestId;
 
 		if (reset) {
+			selected = new Set();
 			offset = 0;
 			allDetections = [];
 		}
 
 		loading = true;
 		try {
-			const params: { limit: number; offset: number; date?: string; species?: string; search?: string; new_on_date?: boolean } = { limit, offset };
-			if (selectedDate) params.date = selectedDate;
-			if (selectedSpecies) params.species = selectedSpecies;
-			if (searchTerm.trim()) params.search = searchTerm.trim();
-			if (newOnDateOnly && selectedDate) params.new_on_date = true;
-
+			const params = { ...reviewFilters(), limit, offset };
 			const result = await detections.list(params);
 			if (requestId !== detectionsRequestId) return;
 			if (reset) {
@@ -126,11 +149,13 @@
 	}
 
 	function loadMore() {
-		offset += limit;
+		offset = allDetections.length;
 		loadDetections();
 	}
 
 	async function handleDateChange() {
+		loading = true;
+		selected = new Set();
 		if (!selectedDate) {
 			newOnDateOnly = false;
 		}
@@ -156,6 +181,9 @@
 	}
 
 	function applySpeciesQuery(immediate = false) {
+		loading = true;
+		selected = new Set();
+		detectionsRequestId++;
 		const query = speciesQuery.trim();
 		const match = speciesMatchForQuery(query);
 		selectedSpecies = match?.Sci_Name || '';
@@ -277,9 +305,7 @@
 		deletingFiles = new Set(deletingFiles).add(detection.File_Name);
 		try {
 			await detections.delete(detection.File_Name, auth.getCredentials());
-			allDetections = allDetections.filter((item) => item.File_Name !== detection.File_Name);
-			total = Math.max(0, total - 1);
-			hasMore = allDetections.length < total;
+			onDeleted(new Set([detection.File_Name]));
 			toasts.show('Detection deleted', 'success');
 		} catch (e: any) {
 			if (e?.status === 401) {
@@ -332,8 +358,7 @@
 			await speciesLists.update('exclude', detection.Sci_Name, 'add', auth.getCredentials());
 			if (removeExisting) {
 				await speciesApi.delete(detection.Sci_Name, auth.getCredentials());
-				allDetections = allDetections.filter((item) => item.Sci_Name !== detection.Sci_Name);
-				total = allDetections.length;
+				await loadDetections(true);
 				await loadSpeciesOptions();
 				toasts.show('Species excluded and existing data removed', 'success');
 			} else {
@@ -393,7 +418,7 @@
 	</div>
 
 	<!-- Filters -->
-	<div class="filter-card">
+	<div class="filter-card" inert={busy}>
 		<div class="mb-4 flex flex-wrap items-center justify-between gap-3">
 			<div>
 				<p class="text-sm font-medium text-gray-900 dark:text-gray-100">Review queue</p>
@@ -561,9 +586,12 @@
 			{/if}
 		</div>
 	{:else}
-		<div class="detection-masonry">
+		<RecordingSelection bind:selected bind:busy {total} {getAll} {requireAuth} {onDeleted}
+			disabled={loading || deletingFiles.size > 0} />
+		<div class="detection-masonry" inert={busy || loading}>
 			{#each allDetections as detection (detection.File_Name)}
 				<div class="detection-masonry-item space-y-2 min-w-0">
+					<RecordingCheckbox bind:selected name={detection.File_Name} />
 					<DetectionCard
 						{detection}
 						href={detectionRecordingsHref(detection)}
@@ -605,7 +633,7 @@
 			<div class="mt-6 text-center">
 				<button
 					on:click={loadMore}
-					disabled={loading}
+					disabled={loading || busy}
 					class="btn-secondary"
 				>
 					{#if loading}
