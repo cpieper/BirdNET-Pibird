@@ -279,6 +279,20 @@
 			{/if}
 		</div>
 
+		{#snippet speciesToggle(footer = false)}
+			{#if canExpandTopSpecies}
+				<button
+					type="button"
+					class="text-sm text-primary-600 hover:underline dark:text-primary-400 {footer ? 'w-full border-t border-gray-200 py-3 dark:border-dark-border' : 'self-start sm:self-center'}"
+					aria-controls="top-species-list"
+					aria-expanded={topSpeciesExpanded}
+					on:click={() => (topSpeciesExpanded = !topSpeciesExpanded)}
+				>
+					{topSpeciesExpanded ? 'Show less' : `Show all ${displayedTopSpecies.length}`}
+				</button>
+			{/if}
+		{/snippet}
+
 		<!-- Top Species -->
 		<div class="card mb-8">
 				<div class="card-header flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
@@ -301,17 +315,7 @@
 							</button>
 						</div>
 					</div>
-					<div class="flex items-center gap-3">
-						{#if canExpandTopSpecies}
-							<button
-								type="button"
-								class="text-primary-600 dark:text-primary-400 hover:underline text-sm"
-								on:click={() => (topSpeciesExpanded = !topSpeciesExpanded)}
-							>
-								{topSpeciesExpanded ? 'Show less' : `Show all ${displayedTopSpecies.length}`}
-							</button>
-						{/if}
-					</div>
+					{@render speciesToggle()}
 				</div>
 				{#if displayedTopSpecies.length === 0}
 					<div class="card-body text-center py-8">
@@ -326,7 +330,7 @@
 						</p>
 					</div>
 				{:else}
-					<div class="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3">
+					<div id="top-species-list" class="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3">
 						{#each visibleTopSpecies as sp, index (sp.Sci_Name)}
 							<div class="flex min-w-0 items-start gap-3 px-5 py-4 transition-colors hover:bg-gray-50 dark:hover:bg-dark-border">
 								<span class="mt-1 w-5 flex-shrink-0 text-right text-xs font-semibold text-gray-400 dark:text-gray-500">
@@ -358,6 +362,7 @@
 							</div>
 						{/each}
 					</div>
+					{@render speciesToggle(true)}
 				{/if}
 		</div>
 
