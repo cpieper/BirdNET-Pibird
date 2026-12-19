@@ -1,8 +1,12 @@
 <script lang="ts">
 	import { page } from '$app/stores';
-	import { integrations, species as speciesApi, type Detection, type SpeciesExternalLinks, type SpeciesStats } from '$lib/api';
-	import { DetectionCard, ExternalLinks, SpeciesImage } from '$lib/components';
-	import { toasts } from '$lib/stores';
+	import { detections, integrations, species as speciesApi, type Detection, type SpeciesExternalLinks, type SpeciesStats } from '$lib/api';
+	import { Modal, DetectionCard, ExternalLinks, SpeciesImage } from '$lib/components';
+	import RecordingSelection from '$lib/components/RecordingSelection.svelte';
+	import RecordingCheckbox from '$lib/components/RecordingCheckbox.svelte';
+	import { collectRecordingNames } from '$lib/recordingSelection';
+	import { verifyPasswordLogin } from '$lib/auth';
+	import { auth, toasts } from '$lib/stores';
 	import { speciesReviewHref } from '$lib/reviewNavigation.js';
 
 	$: sciName = decodeURIComponent($page.params.sciName ?? '');
@@ -13,26 +17,82 @@
 	let speciesLinks: SpeciesExternalLinks | null = null;
 	let loading = true;
 
-	async function loadData() {
-		if (!sciName) return;
+	const pageSize = 12;
+	let selected = new Set<string>();
+	let busy = false;
+	let loadingMore = false;
+	let total = 0;
+	let showLoginModal = false;
+	let passwordInput = '';
+	let requestId = 0;
+	let emptied = false;
+
+	async function requireAuth(): Promise<boolean> {
+		if ($auth.isAuthenticated) return true;
+		showLoginModal = true;
+		return false;
+	}
+
+	async function handleLogin() {
+		const result = await verifyPasswordLogin(passwordInput);
+		if (!result.ok) {
+			toasts.show(result.message || 'Failed to authenticate', 'error');
+			return;
+		}
+
+		passwordInput = '';
+		showLoginModal = false;
+		toasts.show('Authenticated', 'success');
+	}
+
+	async function loadData(limit = pageSize) {
+		const id = ++requestId;
 		loading = true;
 		try {
-			const [statsData, detectionsData, chartResult] = await Promise.all([
+			const [statsData, result, chartResult] = await Promise.all([
 				speciesApi.stats(sciName),
-				speciesApi.detections(sciName, { limit: 12 }),
+				detections.list({ species: sciName, limit }),
 				speciesApi.chartData(sciName, 30),
 			]);
-
+			if (id !== requestId) return;
 			stats = statsData;
-			detectionsList = detectionsData.detections;
+			total = result.total;
+			detectionsList = result.detections;
 			chartData = chartResult.data;
-			speciesLinks = await integrations.speciesLinks(sciName, statsData.com_name);
-		} catch (e) {
-			console.error('Failed to load species data:', e);
-			toasts.show('Failed to load species data', 'error');
+			const links = await integrations.speciesLinks(sciName, statsData.com_name).catch(() => null);
+			if (id === requestId) speciesLinks = links;
+		} catch {
+			if (id === requestId) toasts.show('Failed to load species data', 'error');
 		} finally {
-			loading = false;
+			if (id === requestId) loading = false;
 		}
+	}
+
+	async function loadMore() {
+		const id = requestId;
+		loadingMore = true;
+		try {
+			const result = await detections.list({ species: sciName, limit: pageSize, offset: detectionsList.length });
+			if (id !== requestId) return;
+			const seen = new Set(detectionsList.map(item => item.File_Name));
+			detectionsList = [...detectionsList, ...result.detections.filter(item => !seen.has(item.File_Name))];
+			total = result.total;
+		} catch {
+			if (id === requestId) toasts.show('Failed to load more recordings', 'error');
+		} finally {
+			if (id === requestId) loadingMore = false;
+		}
+	}
+
+	function onDeleted(removed: Set<string>) {
+		detectionsList = detectionsList.filter(item => !removed.has(item.File_Name));
+		total -= removed.size;
+		if (!total) {
+			emptied = true;
+			stats = null;
+			return;
+		}
+		void loadData(Math.min(500, Math.max(pageSize, detectionsList.length)));
 	}
 
 	function formatConfidence(confidence: number): string {
@@ -40,6 +100,13 @@
 	}
 
 	$: if (sciName) {
+		selected = new Set();
+		stats = null;
+		emptied = false;
+		loadingMore = false;
+		busy = false;
+		showLoginModal = false;
+		passwordInput = '';
 		void loadData();
 	}
 </script>
@@ -140,16 +207,45 @@
 					<p class="text-gray-600 dark:text-gray-400">No detections found</p>
 				</div>
 			{:else}
-				<div class="grid gap-4 md:grid-cols-2 lg:grid-cols-3">
+				<p class="mb-3 text-sm text-gray-600 dark:text-gray-400">
+					Showing {detectionsList.length} of {total} recordings for {stats.com_name} across all dates.
+				</p>
+				<RecordingSelection bind:selected bind:busy {total} {requireAuth} {onDeleted}
+					selectLabel="Select all recordings (all dates)" disabled={loadingMore}
+					getAll={() => collectRecordingNames(detectionsList, total, { species: sciName })} />
+				<div class="grid gap-4 md:grid-cols-2 lg:grid-cols-3" inert={busy}>
 					{#each detectionsList as detection (detection.File_Name)}
-						<DetectionCard {detection} showImage={false} speciesLinks={speciesLinks} />
+						<div class="min-w-0 space-y-2">
+							<RecordingCheckbox bind:selected name={detection.File_Name} />
+							<DetectionCard {detection} showImage={false} {speciesLinks} />
+						</div>
 					{/each}
 				</div>
+				{#if detectionsList.length < total}
+					<div class="mt-6 text-center">
+						<button class="btn-secondary" disabled={busy || loadingMore} on:click={loadMore}>
+							{loadingMore ? 'Loading…' : 'Load more'}
+						</button>
+					</div>
+				{/if}
 			{/if}
 		</div>
 	{:else}
 		<div class="card p-8 text-center">
-			<p class="text-gray-600 dark:text-gray-400">Species not found</p>
+			<p class="text-gray-600 dark:text-gray-400">{emptied ? 'No recordings remain for this species' : 'Species not found'}</p>
 		</div>
 	{/if}
 </div>
+
+<Modal bind:open={showLoginModal} title="Authentication Required">
+	<form on:submit|preventDefault={handleLogin} class="space-y-4">
+		<div>
+			<label for="speciesPassword" class="label">Password</label>
+			<input id="speciesPassword" type="password" bind:value={passwordInput} class="input" placeholder="Enter password" />
+		</div>
+		<div class="flex justify-end gap-2">
+			<button type="button" on:click={() => (showLoginModal = false)} class="btn-secondary">Cancel</button>
+			<button type="submit" class="btn-primary">Log in</button>
+		</div>
+	</form>
+</Modal>

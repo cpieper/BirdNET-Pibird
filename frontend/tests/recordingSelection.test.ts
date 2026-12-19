@@ -102,3 +102,52 @@ test.each(['Review', 'Library'])('%s deletes only the checked recordings', async
 	expect(remove.mock.calls.map(([name]) => name)).toEqual([names[0], names[2]]);
 	expect(check(names[1])?.checked).toBe(false);
 });
+
+vi.mock('$app/stores', async () => {
+	const { readable } = await import('svelte/store');
+	return { page: readable({ params: { sciName: 'Megascops asio' } }) };
+});
+
+test('Species selects across dates and pages, then deletes only the remaining selection', async () => {
+	const { default: SpeciesPage } = await import('../src/routes/species/[sciName]/+page.svelte');
+	const { integrations } = await import('../src/lib/api');
+	const name = 'Megascops asio';
+	vi.spyOn(HTMLMediaElement.prototype, 'pause').mockImplementation(() => {});
+	vi.spyOn(HTMLMediaElement.prototype, 'load').mockImplementation(() => {});
+	vi.spyOn(integrations, 'image').mockResolvedValue(null);
+	vi.spyOn(integrations, 'speciesLinks').mockRejectedValue(new Error());
+	vi.spyOn(species, 'stats').mockResolvedValue({
+		sci_name: name, com_name: 'Eastern Screech-Owl', total_detections: 13, days_detected: 2,
+		first_detection: '2026-09-28', last_detection: '2026-09-29', avg_confidence: .8, max_confidence: .9
+	});
+	vi.spyOn(species, 'chartData').mockResolvedValue({ species: name, com_name: 'Owl', days: 30, data: [] });
+	const rows = Array.from({ length: 13 }, (_, i) => ({
+		File_Name: `owl-${i}.mp3`, Date: i === 12 ? '2026-09-28' : '2026-09-29', Time: '10:00:00',
+		Confidence: .9, Sci_Name: name, Com_Name: 'Eastern Screech-Owl'
+	} as Detection));
+	const list = vi.spyOn(detections, 'list').mockImplementation(async ({ offset = 0, limit = 12 } = {}) =>
+		({ detections: rows.slice(offset, offset + limit), total: rows.length, limit, offset }));
+	const remove = vi.spyOn(detections, 'delete').mockImplementation(async filename => {
+		rows.splice(rows.findIndex(row => row.File_Name === filename), 1);
+	});
+	vi.spyOn(window, 'confirm').mockReturnValue(true);
+	auth.login('test');
+	component = createClassComponent({ component: SpeciesPage, target: document.body });
+	await vi.waitFor(() => expect(button('Select all')).toBeTruthy());
+	button('Select all').click();
+	await vi.waitFor(() => expect(document.body.textContent).toContain('13 selected'));
+	expect(list).toHaveBeenLastCalledWith({ species: name, offset: 12, limit: 500 });
+	button('Load more').click();
+	const older = () => document.querySelector<HTMLInputElement>('[aria-label="Select owl-12.mp3"]');
+	await vi.waitFor(() => expect(older()?.checked).toBe(true));
+	older()!.click();
+	flushSync();
+	button('Delete selected').click();
+	await vi.waitFor(() => expect(document.body.textContent).toContain('Showing 1 of 1'));
+	expect(remove).toHaveBeenCalledTimes(12);
+	expect(older()?.checked).toBe(false);
+	button('Select all').click();
+	await vi.waitFor(() => expect(older()?.checked).toBe(true));
+	button('Delete selected').click();
+	await vi.waitFor(() => expect(document.body.textContent).toContain('No recordings remain'));
+});

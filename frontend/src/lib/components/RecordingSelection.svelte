@@ -1,8 +1,10 @@
 <script lang="ts">
+	import { onDestroy } from 'svelte';
 	import { detections } from '$lib/api';
 	import { auth, toasts } from '$lib/stores';
 
 	export let selected: Set<string>;
+	export let selectLabel = 'Select all filtered';
 	export let total: number;
 	export let busy = false;
 	export let disabled = false;
@@ -11,18 +13,21 @@
 	export let onDeleted: (removed: Set<string>) => void;
 
 	let progress = '';
+	let disposed = false;
+	onDestroy(() => { disposed = true; });
 
 	async function selectAll() {
 		busy = true;
 		progress = 'Selecting…';
 		try {
 			const names = new Set(await getAll());
+			if (disposed) return;
 			if (names.size !== total) throw new Error('Recording list changed');
 			selected = names;
 		} catch {
 			toasts.show('Could not select all recordings. Refresh and try again.', 'error');
 		} finally {
-			busy = false;
+			if (!disposed) busy = false;
 		}
 	}
 
@@ -43,12 +48,13 @@
 				} catch (error: any) {
 					if (error?.status === 401) {
 						auth.logout();
-						await requireAuth();
+						if (!disposed) await requireAuth();
 						break;
 					}
 					if (!error?.status) break;
 				}
 			}
+			if (disposed) return;
 			selected = new Set(names.filter(name => !removed.has(name)));
 			if (removed.size) onDeleted(removed);
 			if (selected.size) {
@@ -57,14 +63,14 @@
 				toasts.show(`Deleted ${removed.size} recording${removed.size === 1 ? '' : 's'}`, 'success');
 			}
 		} finally {
-			busy = false;
+			if (!disposed) busy = false;
 		}
 	}
 </script>
 
 <div class="card mb-4 flex flex-wrap items-center gap-3 p-3 text-sm">
 	<button class="btn-secondary btn-sm" disabled={disabled || busy || selected.size === total} on:click={selectAll}>
-		Select all filtered ({total})
+		{selectLabel} ({total})
 	</button>
 	<span role="status">{busy ? progress : `${selected.size} selected`}</span>
 	{#if selected.size}
